@@ -2,7 +2,6 @@ package hippo.darktrack.client;
 
 import hippo.darktrack.MediaKeys;
 import hippo.darktrack.MediaSession;
-import hippo.darktrack.NowPlaying;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -12,14 +11,12 @@ import net.minecraft.network.chat.Component;
 
 public class PlayerScreen extends Screen {
     private static final int CARD_W = 240;
-    private static final int CARD_H = 138;
+    private static final int CARD_H = 146;
 
     private final Screen parent;
     private SeekSlider slider;
 
     private int cardX, cardY, sliderX, sliderW;
-    private String songName = "";
-    private int ticks = 0;
 
     private boolean pendingSeek = false;
     private long lastUserChange = 0;
@@ -43,7 +40,7 @@ public class PlayerScreen extends Screen {
         sliderW = CARD_W - 24;
 
         // progress slider (drag or click to seek)
-        slider = new SeekSlider(sliderX, cardY + 40, sliderW, 12, () -> {
+        slider = new SeekSlider(sliderX, cardY + 48, sliderW, 12, () -> {
             lastUserChange = System.currentTimeMillis();
             pendingSeek = true;
         });
@@ -57,8 +54,8 @@ public class PlayerScreen extends Screen {
         int midX = x + sideW + gap;
         int rightX = midX + midW + gap;
 
-        int row1 = cardY + 74;
-        int row2 = cardY + 104;
+        int row1 = cardY + 82;
+        int row2 = cardY + 112;
 
         addMediaButton("Prev", MediaKeys.PREVIOUS, x, row1, sideW, 24);
         addMediaButton("Play/Pause", MediaKeys.PLAY_PAUSE, midX, row1, midW, 24);
@@ -67,8 +64,6 @@ public class PlayerScreen extends Screen {
         addMediaButton("Vol -", MediaKeys.VOLUME_DOWN, x, row2, sideW, 20);
         addMediaButton("Mute", MediaKeys.MUTE, midX, row2, midW, 20);
         addMediaButton("Vol +", MediaKeys.VOLUME_UP, rightX, row2, sideW, 20);
-
-        updateSongName();
     }
 
     private void addMediaButton(String label, byte key, int x, int y, int w, int h) {
@@ -79,8 +74,6 @@ public class PlayerScreen extends Screen {
 
     @Override
     public void tick() {
-        if (++ticks % 20 == 0) updateSongName();
-
         long end = MediaSession.getEndMs();
         long now = System.currentTimeMillis();
         slider.active = end > 0;
@@ -96,17 +89,6 @@ public class PlayerScreen extends Screen {
         }
     }
 
-    private void updateSongName() {
-        String title = NowPlaying.getSpotifyTitle();
-        if (title == null) {
-            songName = "";
-        } else if (!title.toLowerCase().startsWith("spotify")) {
-            int split = title.indexOf(" - ");
-            songName = split >= 0 ? title.substring(split + 3) : title;
-        }
-        // if paused ("Spotify ..."), keep the last name
-    }
-
     // Draws the background and all the text; the base class then draws the buttons on top.
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
@@ -119,23 +101,32 @@ public class PlayerScreen extends Screen {
         Font font = this.font;
 
         // title
-        String title = "Now Playing";
-        graphics.text(font, title, cardX + (CARD_W - font.width(title)) / 2, cardY + 8, 0xFF8888AA, true);
+        String heading = "Now Playing";
+        graphics.text(font, heading, cardX + (CARD_W - font.width(heading)) / 2, cardY + 8, 0xFF8888AA, true);
 
         // song name, larger
+        String songTitle = MediaSession.getTitle();
         float scale = 1.25f;
-        String shown = fit(font, songName.isEmpty() ? "Nothing playing" : songName,
+        String shown = fit(font, songTitle.isEmpty() ? "Nothing playing" : songTitle,
                 (int) ((CARD_W - 24) / scale));
         int nameW = (int) (font.width(shown) * scale);
-        scaledText(graphics, font, shown, cardX + (CARD_W - nameW) / 2, cardY + 21, scale, 0xFFFFFFFF);
+        scaledText(graphics, font, shown, cardX + (CARD_W - nameW) / 2, cardY + 19, scale, 0xFFFFFFFF);
+
+        // artist, smaller and grey
+        String artist = MediaSession.getArtist();
+        if (!artist.isEmpty()) {
+            String shownArtist = fit(font, artist, CARD_W - 24);
+            graphics.text(font, shownArtist, cardX + (CARD_W - font.width(shownArtist)) / 2,
+                    cardY + 33, 0xFFAAAAAA, true);
+        }
 
         // times under the slider (shows the target time while dragging)
         long end = MediaSession.getEndMs();
         long shownMs = pendingSeek ? (long) (slider.getProgress() * end) : MediaSession.getElapsedMs();
         String left = formatTime(shownMs);
         String right = formatTime(end);
-        graphics.text(font, left, sliderX, cardY + 56, 0xFFAAAAAA, true);
-        graphics.text(font, right, sliderX + sliderW - font.width(right), cardY + 56, 0xFFAAAAAA, true);
+        graphics.text(font, left, sliderX, cardY + 64, 0xFFAAAAAA, true);
+        graphics.text(font, right, sliderX + sliderW - font.width(right), cardY + 64, 0xFFAAAAAA, true);
     }
 
     private static void scaledText(GuiGraphicsExtractor graphics, Font font, String text,

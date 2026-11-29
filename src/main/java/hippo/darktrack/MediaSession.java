@@ -19,22 +19,59 @@ public class MediaSession {
             $mgr = Await ($mgrType::RequestAsync()) $mgrType
             """;
 
-    private static final String READ_SCRIPT = BOILERPLATE + """
+    // Prints one line (tab separated) about twice a second:
+    // status, position ms, length ms, title, artist, album, cover version
+    private static final String READ_SCRIPT = "param([string]$coverPath)\n" + BOILERPLATE + """
+            Add-Type -AssemblyName System.Drawing
+            $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+            $streamType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+            $asStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
+            function Get-CoverBytes($p) {
+              try {
+                if ($p.Thumbnail -eq $null) { return $null }
+                $stream = Await ($p.Thumbnail.OpenReadAsync()) $streamType
+                $net = $asStream.Invoke($null, @($stream))
+                $img = [System.Drawing.Image]::FromStream($net)
+                $ms = New-Object System.IO.MemoryStream
+                $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+                $img.Dispose()
+                $net.Dispose()
+                return ,$ms.ToArray()
+              } catch { return $null }
+            }
+            $lastKey = ''
+            $lastLen = -1
+            $coverVer = 0
+            $pending = 0
             $fails = 0
             while ($true) {
               try {
-                $out = 'NONE|0|0'
+                $out = "NONE`t0`t0`t`t`t`t0"
                 foreach ($s in $mgr.GetSessions()) {
                   if ($s.SourceAppUserModelId -like '*Spotify*') {
                     $tl = $s.GetTimelineProperties()
                     $pb = $s.GetPlaybackInfo()
+                    $p = Await ($s.TryGetMediaPropertiesAsync()) $propsType
                     $extra = 0
                     if ($pb.PlaybackStatus -eq 'Playing') {
                       $d = ([DateTimeOffset]::UtcNow - $tl.LastUpdatedTime).TotalMilliseconds
                       if ($d -gt 0 -and $d -lt 60000) { $extra = $d }
                     }
                     $pos = [long]($tl.Position.TotalMilliseconds + $extra)
-                    $out = '{0}|{1}|{2}' -f $pb.PlaybackStatus, $pos, [long]$tl.EndTime.TotalMilliseconds
+
+                    $key = $p.Title + '|' + $p.Artist + '|' + $p.AlbumTitle
+                    if ($key -ne $lastKey) { $lastKey = $key; $pending = 7 }
+                    if ($pending -gt 0) {
+                      $pending--
+                      $bytes = Get-CoverBytes $p
+                      if ($bytes -ne $null -and $bytes.Length -ne $lastLen) {
+                        [System.IO.File]::WriteAllBytes($coverPath, $bytes)
+                        $lastLen = $bytes.Length
+                        $coverVer++
+                      }
+                    }
+
+                    $out = (@($pb.PlaybackStatus, $pos, [long]$tl.EndTime.TotalMilliseconds, $p.Title, $p.Artist, $p.AlbumTitle, $coverVer) -join "`t")
                   }
                 }
                 [Console]::Out.WriteLine($out)
@@ -59,8 +96,13 @@ public class MediaSession {
     private static boolean started = false;
     private static Process process;
     private static Path seekScriptFile;
+    private static Path coverFile;
 
     private static String status = "NONE";
+    private static String title = "";
+    private static String artist = "";
+    private static String album = "";
+    private static int coverVersion = 0;
     private static long endMs = 0;
     private static long baseMs = 0;     // position at baseAt
     private static long baseAt = 0;     // real clock time when baseMs was set
@@ -77,11 +119,15 @@ public class MediaSession {
             Files.writeString(file, READ_SCRIPT, StandardCharsets.UTF_8);
             file.toFile().deleteOnExit();
 
+            coverFile = Files.createTempFile("darktrack-cover", ".png");
+            coverFile.toFile().deleteOnExit();
+
             ProcessBuilder pb = new ProcessBuilder("powershell.exe", "-NoProfile",
                     "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
-                    "-File", file.toString());
+                    "-File", file.toString(), "-coverPath", coverFile.toString());
             pb.redirectErrorStream(true);
             process = pb.start();
+            
             Runtime.getRuntime().addShutdownHook(new Thread(() -> process.destroyForcibly()));
 
             Thread reader = new Thread(() -> {
@@ -89,7 +135,7 @@ public class MediaSession {
                         new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = in.readLine()) != null) {
-                        handleLine(line.trim());
+                        handleLine(line.replace("\r", ""));
                     }
                 } catch (Exception ignored) {
                 }
@@ -104,8 +150,8 @@ public class MediaSession {
     private static synchronized void handleLine(String line) {
         if (System.currentTimeMillis() < suppressUntil) return;
 
-        String[] parts = line.split("\\|");
-        if (parts.length != 3) return;
+        String[] parts = line.split("\t", -1);
+        if (parts.length < 7) return;
         try {
             long pos = Long.parseLong(parts[1]);
             long end = Long.parseLong(parts[2]);
@@ -129,6 +175,10 @@ public class MediaSession {
             wasPlaying = playing;
             status = parts[0];
             endMs = end;
+            title = parts[3];
+            artist = parts[4];
+            album = parts[5];
+            coverVersion = Integer.parseInt(parts[6].trim());
         } catch (NumberFormatException ignored) {
         }
     }
@@ -142,6 +192,15 @@ public class MediaSession {
         if (wasPlaying) ms += System.currentTimeMillis() - baseAt;
         return Math.max(0, Math.min(ms, endMs));
     }
+
+    public static synchronized String getStatus() { return status; }
+    public static synchronized boolean isPlaying() { return status.equals("Playing"); }
+    public static synchronized boolean hasSession() { return !status.equals("NONE"); }
+    public static synchronized String getTitle() { return title; }
+    public static synchronized String getArtist() { return artist; }
+    public static synchronized String getAlbum() { return album; }
+    public static synchronized int getCoverVersion() { return coverVersion; }
+    public static synchronized Path getCoverFile() { return coverFile; }
 
     // Jumps the song to a position (in milliseconds).
     public static void seekTo(long ms) {
