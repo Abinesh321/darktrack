@@ -7,16 +7,53 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class PlayerScreen extends Screen {
-    private static final int CARD_W = 240;
-    private static final int CARD_H = 146;
+    private static final int CARD_W = 250;
+    private static final int CARD_H = 118;
+    private static final int COVER = 56;
+    private static final float TIME_SCALE = 0.75f;
 
+    // card colors (the first two digits are the see-through amount: FF = solid, 00 = invisible)
+    private static final int CARD_COLOR = 0x9014141E;
+    private static final int BORDER_COLOR = 0x9055FF55;
+
+    // true = darken the game behind the card, false = leave it bright
+    private static final boolean DIM_BACKGROUND = false;
+
+    // icon sizes (1 = same as the mini HUD, 2 = twice as big)
+    private static final int ICON_SIDE = 1;   // Prev and Next
+    private static final int ICON_MAIN = 2;   // Play/Pause
+
+    // which icon a button shows
+    private static final int PREV = 0, PLAY = 1, NEXT = 2;
+
+    // one of our icon buttons: where it is, what it shows, and when it was last clicked
+    private static class IconBtn {
+        final int kind, x, y, w, h;
+        long flashAt = 0;
+
+        IconBtn(int kind, int x, int y, int w, int h) {
+            this.kind = kind;
+            this.x = x;
+            this.y = y;
+            this.w = w;
+            this.h = h;
+        }
+    }
+
+    private final List<IconBtn> iconButtons = new ArrayList<>();
     private final Screen parent;
     private SeekSlider slider;
 
-    private int cardX, cardY, sliderX, sliderW;
+    private int cardX, cardY;
+    private int rowY, trackX, trackW, timeW;
 
     private boolean pendingSeek = false;
     private long lastUserChange = 0;
@@ -34,42 +71,50 @@ public class PlayerScreen extends Screen {
 
     @Override
     protected void init() {
+        iconButtons.clear();
         cardX = this.width / 2 - CARD_W / 2;
         cardY = this.height / 2 - CARD_H / 2;
-        sliderX = cardX + 12;
-        sliderW = CARD_W - 24;
 
-        // progress slider (drag or click to seek)
-        slider = new SeekSlider(sliderX, cardY + 48, sliderW, 12, () -> {
+        // track row: small time, thin track, small time
+        timeW = (int) Math.ceil(this.font.width("88:88") * TIME_SCALE);
+        rowY = cardY + 98;
+        trackX = cardX + 12 + timeW + 5;
+        trackW = (cardX + CARD_W - 12 - timeW - 5) - trackX;
+
+        // the real slider sits invisibly over the track
+        slider = new SeekSlider(trackX, rowY - 2, trackW, 12, () -> {
             lastUserChange = System.currentTimeMillis();
             pendingSeek = true;
         });
+        slider.setAlpha(0.0f);
         this.addRenderableWidget(slider);
 
-        int gap = 6;
-        int sideW = 60;
-        int midW = 80;
-        int total = sideW + midW + sideW + gap * 2;
+        // Prev / Play-Pause / Next, centered, above the track
+        int gap = 14;
+        int bw = 26;
+        int total = bw * 3 + gap * 2;
         int x = this.width / 2 - total / 2;
-        int midX = x + sideW + gap;
-        int rightX = midX + midW + gap;
+        int midX = x + bw + gap;
+        int rightX = midX + bw + gap;
+        int ctrlY = cardY + 74;
 
-        int row1 = cardY + 82;
-        int row2 = cardY + 112;
-
-        addMediaButton("Prev", MediaKeys.PREVIOUS, x, row1, sideW, 24);
-        addMediaButton("Play/Pause", MediaKeys.PLAY_PAUSE, midX, row1, midW, 24);
-        addMediaButton("Next", MediaKeys.NEXT, rightX, row1, sideW, 24);
-
-        addMediaButton("Vol -", MediaKeys.VOLUME_DOWN, x, row2, sideW, 20);
-        addMediaButton("Mute", MediaKeys.MUTE, midX, row2, midW, 20);
-        addMediaButton("Vol +", MediaKeys.VOLUME_UP, rightX, row2, sideW, 20);
+        addIconButton(PREV, MediaKeys.PREVIOUS, x, ctrlY, bw, 20);
+        addIconButton(PLAY, MediaKeys.PLAY_PAUSE, midX, ctrlY, bw, 20);
+        addIconButton(NEXT, MediaKeys.NEXT, rightX, ctrlY, bw, 20);
     }
 
-    private void addMediaButton(String label, byte key, int x, int y, int w, int h) {
-        this.addRenderableWidget(Button.builder(Component.literal(label),
-                b -> MediaKeys.press(key))
-                .bounds(x, y, w, h).build());
+    // An invisible real button (it does the clicking) with our icon drawn in its place.
+    private void addIconButton(int kind, byte key, int x, int y, int w, int h) {
+        IconBtn icon = new IconBtn(kind, x, y, w, h);
+        iconButtons.add(icon);
+
+        Button click = Button.builder(Component.empty(), b -> {
+                    MediaKeys.press(key);
+                    icon.flashAt = System.currentTimeMillis();
+                })
+                .bounds(x, y, w, h).build();
+        click.setAlpha(0.0f);
+        this.addRenderableWidget(click);
     }
 
     @Override
@@ -89,44 +134,132 @@ public class PlayerScreen extends Screen {
         }
     }
 
-    // Draws the background and all the text; the base class then draws the buttons on top.
+    // Draws the background and everything except the (invisible) buttons.
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        super.extractBackground(graphics, mouseX, mouseY, partialTick);   // dims the game behind
+        if (DIM_BACKGROUND) {
+            super.extractBackground(graphics, mouseX, mouseY, partialTick);   // dims the game behind
+        }
 
-        // card with a border
-        graphics.fill(cardX - 1, cardY - 1, cardX + CARD_W + 1, cardY + CARD_H + 1, 0xFF55FF55);
-        graphics.fill(cardX, cardY, cardX + CARD_W, cardY + CARD_H, 0xFF14141E);
+        // card with a border (both a little see-through)
+        graphics.fill(cardX - 1, cardY - 1, cardX + CARD_W + 1, cardY + CARD_H + 1, BORDER_COLOR);
+        graphics.fill(cardX, cardY, cardX + CARD_W, cardY + CARD_H, CARD_COLOR);
 
         Font font = this.font;
 
-        // title
-        String heading = "Now Playing";
-        graphics.text(font, heading, cardX + (CARD_W - font.width(heading)) / 2, cardY + 8, 0xFF8888AA, true);
+        // album cover (or a grey square if there isn't one)
+        int coverX = cardX + 12;
+        int coverY = cardY + 12;
+        graphics.fill(coverX, coverY, coverX + COVER, coverY + COVER, 0xFF2A2A3A);
+        Identifier cover = CoverTexture.get();
+        if (cover != null) {
+            int w = CoverTexture.getWidth();
+            int h = CoverTexture.getHeight();
+            graphics.blit(RenderPipelines.GUI_TEXTURED, cover, coverX, coverY, 0, 0,
+                    COVER, COVER, w, h, w, h);
+        }
 
-        // song name, larger
+        // song name (larger), artist, album, to the right of the cover
+        int textX = coverX + COVER + 10;
+        int textW = cardX + CARD_W - 12 - textX;
+
         String songTitle = MediaSession.getTitle();
         float scale = 1.25f;
         String shown = fit(font, songTitle.isEmpty() ? "Nothing playing" : songTitle,
-                (int) ((CARD_W - 24) / scale));
-        int nameW = (int) (font.width(shown) * scale);
-        scaledText(graphics, font, shown, cardX + (CARD_W - nameW) / 2, cardY + 19, scale, 0xFFFFFFFF);
+                (int) (textW / scale));
+        scaledText(graphics, font, shown, textX, coverY + 4, scale, 0xFFFFFFFF);
 
-        // artist, smaller and grey
         String artist = MediaSession.getArtist();
         if (!artist.isEmpty()) {
-            String shownArtist = fit(font, artist, CARD_W - 24);
-            graphics.text(font, shownArtist, cardX + (CARD_W - font.width(shownArtist)) / 2,
-                    cardY + 33, 0xFFAAAAAA, true);
+            graphics.text(font, fit(font, artist, textW), textX, coverY + 20, 0xFFAAAAAA, true);
         }
 
-        // times under the slider (shows the target time while dragging)
+        String album = MediaSession.getAlbum();
+        if (!album.isEmpty()) {
+            float small = 0.8f;
+            scaledText(graphics, font, fit(font, album, (int) (textW / small)),
+                    textX, coverY + 34, small, 0xFF777790);
+        }
+
+        // track row
         long end = MediaSession.getEndMs();
-        long shownMs = pendingSeek ? (long) (slider.getProgress() * end) : MediaSession.getElapsedMs();
+        double progress = 0.0;
+        if (end > 0) {
+            progress = pendingSeek ? slider.getProgress() : (double) MediaSession.getElapsedMs() / end;
+            progress = Math.max(0.0, Math.min(1.0, progress));
+        }
+        long shownMs = pendingSeek ? (long) (progress * end) : MediaSession.getElapsedMs();
+
         String left = formatTime(shownMs);
         String right = formatTime(end);
-        graphics.text(font, left, sliderX, cardY + 64, 0xFFAAAAAA, true);
-        graphics.text(font, right, sliderX + sliderW - font.width(right), cardY + 64, 0xFFAAAAAA, true);
+        int rightW = (int) Math.ceil(font.width(right) * TIME_SCALE);
+        scaledText(graphics, font, left, cardX + 12, rowY + 1, TIME_SCALE, 0xFFAAAAAA);
+        scaledText(graphics, font, right, cardX + CARD_W - 12 - rightW, rowY + 1, TIME_SCALE, 0xFFAAAAAA);
+
+        int filled = (int) (trackW * progress);
+        int color = MediaSession.isPlaying() ? 0xFF55FF55 : 0xFFFFAA00;
+        graphics.fill(trackX, rowY + 3, trackX + trackW, rowY + 6, 0xFF555555);
+        graphics.fill(trackX, rowY + 3, trackX + filled, rowY + 6, color);
+        if (pendingSeek) {
+            graphics.fill(trackX + filled - 1, rowY + 1, trackX + filled + 2, rowY + 8, 0xFFFFFFFF);
+        }
+
+        // icons only, no boxes: they change color on hover and flash yellow when clicked
+        long now = System.currentTimeMillis();
+        for (IconBtn b : iconButtons) {
+            boolean hovered = mouseX >= b.x && mouseX < b.x + b.w && mouseY >= b.y && mouseY < b.y + b.h;
+            boolean flashing = now - b.flashAt < 150;
+
+            int iconColor;
+            if (flashing) iconColor = 0xFFFFFF55;
+            else if (b.kind == PLAY) iconColor = hovered ? 0xFF8CFF8C : 0xFF55FF55;
+            else iconColor = hovered ? 0xFFFFFFFF : 0xFFAAAAAA;
+
+            drawIcon(graphics, b.kind, b.x + b.w / 2, b.y + b.h / 2, iconColor);
+        }
+    }
+
+    private void drawIcon(GuiGraphicsExtractor g, int kind, int cx, int cy, int color) {
+        switch (kind) {
+            case PREV -> drawPrev(g, cx, cy, ICON_SIDE, color);
+            case NEXT -> drawNext(g, cx, cy, ICON_SIDE, color);
+            case PLAY -> {
+                if (MediaSession.isPlaying()) drawPauseBars(g, cx, cy, ICON_MAIN, color);
+                else drawPlayTriangle(g, cx, cy, ICON_MAIN, color);
+            }
+            default -> { }
+        }
+    }
+
+    // |<  (u = size of one "pixel" of the icon)
+    private static void drawPrev(GuiGraphicsExtractor g, int cx, int cy, int u, int color) {
+        int x0 = cx - 3 * u;
+        g.fill(x0, cy - 3 * u, x0 + u, cy + 4 * u, color);
+        for (int k = 0; k < 4; k++) {
+            g.fill(x0 + u + k * u, cy - 3 * u + (3 - k) * u,
+                    x0 + u + (k + 1) * u, cy + 4 * u - (3 - k) * u, color);
+        }
+    }
+
+    // >|
+    private static void drawNext(GuiGraphicsExtractor g, int cx, int cy, int u, int color) {
+        int x0 = cx - 2 * u;
+        for (int k = 0; k < 4; k++) {
+            g.fill(x0 + k * u, cy - 3 * u + k * u, x0 + (k + 1) * u, cy + 4 * u - k * u, color);
+        }
+        g.fill(x0 + 4 * u, cy - 3 * u, x0 + 5 * u, cy + 4 * u, color);
+    }
+
+    private static void drawPlayTriangle(GuiGraphicsExtractor g, int cx, int cy, int u, int color) {
+        int x0 = cx - 2 * u;
+        for (int k = 0; k < 4; k++) {
+            g.fill(x0 + k * u, cy - 3 * u + k * u, x0 + (k + 1) * u, cy + 4 * u - k * u, color);
+        }
+    }
+
+    private static void drawPauseBars(GuiGraphicsExtractor g, int cx, int cy, int u, int color) {
+        g.fill(cx - 3 * u, cy - 3 * u, cx - u, cy + 4 * u, color);
+        g.fill(cx + u, cy - 3 * u, cx + 3 * u, cy + 4 * u, color);
     }
 
     private static void scaledText(GuiGraphicsExtractor graphics, Font font, String text,

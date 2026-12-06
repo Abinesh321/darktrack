@@ -54,3 +54,7 @@ To test in a development game, run the `runClient` Gradle task.
 ## License
 
 See the `LICENSE` file in this repo.
+
+## For developers
+
+See [CLAUDE.md](CLAUDE.md) for developer notes and [ARCHITECTURE.md](ARCHITECTURE.md) for how the files fit together.
